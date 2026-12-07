@@ -886,11 +886,12 @@ func TestAccPolicyRules(t *testing.T) {
 	f := newFakeMast(t)
 	p := providerBlock(f, fullToken)
 	cases := map[string]string{
-		`steps = [{ target = "user", priority = "page" }]`:                             `needs`,
-		`steps = [{ target = "everyone", user_id = "usr_ana", priority = "page" }]`:    `everyone`,
-		`steps = [{ target = "channel", channel_id = "ops", priority = "page" }]`:      `must be an alert source id`,
-		"repeat_count = 2\n  steps = [{ target = \"everyone\", priority = \"page\" }]": `repeat_every_secs`,
-		`steps = [{ target = "oncall", rotation_id = "primary", priority = "page" }]`:  `must be a rotation id`,
+		`steps = [{ target = "user", priority = "page" }]`:                                            `needs`,
+		`steps = [{ target = "everyone", user_id = "usr_ana", priority = "page" }]`:                   `everyone`,
+		`steps = [{ target = "channel", channel_id = "ops", priority = "page" }]`:                     `must be an alert source id`,
+		"repeat_count = 2\n  steps = [{ target = \"everyone\", priority = \"page\" }]":                `repeat_every_secs`,
+		`steps = [{ target = "oncall", rotation_id = "primary", priority = "page" }]`:                 `must be a rotation id`,
+		`steps = [{ target = "user", user_id = "usr_ana", priority = "page", mode = "round_robin" }]`: `round_robin needs`,
 	}
 	var steps []resource.TestStep
 	for body, want := range cases {
@@ -900,6 +901,108 @@ func TestAccPolicyRules(t *testing.T) {
 		})
 	}
 	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: factories, Steps: steps})
+}
+
+// A phone call or a round robin turned on in the app has no attribute
+// unless the config sets one, and the server replaces a policy's steps with
+// whatever an update sends. An update that touches only the name or the
+// repeat must not turn either off.
+func TestAccPolicyKeepsCallAndMode(t *testing.T) {
+	f := newFakeMast(t)
+	p := providerBlock(f, fullToken)
+	policy := func(name, extra string) string {
+		return p + fmt.Sprintf(`
+resource "tissue_mast_policy" "p" {
+  name = %q
+  %s
+  steps = [
+    { target = "everyone", priority = "page" },
+    { target = "user", user_id = "usr_cy", priority = "loud", after_secs = 600 },
+  ]
+}
+`, name, extra)
+	}
+	stored := func(want0Mode string, want1Call bool) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, po := range f.policies {
+				if got := po.Steps[0].Mode; got != want0Mode {
+					return fmt.Errorf("step 1 mode on the server is %q, want %q", got, want0Mode)
+				}
+				if got := po.Steps[1].Call; got != want1Call {
+					return fmt.Errorf("step 2 call on the server is %v, want %v", got, want1Call)
+				}
+			}
+			return nil
+		}
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{
+				Config: policy("p", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("tissue_mast_policy.p", "steps.0.mode", "all"),
+					resource.TestCheckResourceAttr("tissue_mast_policy.p", "steps.1.call", "false"),
+				),
+			},
+			{
+				PreConfig: func() {
+					f.appPolicy("p", func(po *fakePolicy) {
+						po.Steps[0].Mode = "round_robin"
+						po.Steps[1].Call = true
+					})
+				},
+				Config:           policy("p", ""),
+				ConfigPlanChecks: noChange("tissue_mast_policy.p"),
+			},
+			{
+				Config: policy("renamed", "repeat_every_secs = 1800"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					stored("round_robin", true),
+					resource.TestCheckResourceAttr("tissue_mast_policy.p", "steps.0.mode", "round_robin"),
+					resource.TestCheckResourceAttr("tissue_mast_policy.p", "steps.1.call", "true"),
+				),
+			},
+			{
+				Config: p + `
+resource "tissue_mast_policy" "p" {
+  name = "renamed"
+  steps = [
+    { target = "everyone", priority = "page", mode = "all" },
+    { target = "user", user_id = "usr_cy", priority = "loud", after_secs = 600, call = false },
+  ]
+}
+`,
+				Check: stored("", false),
+			},
+		},
+	})
+}
+
+// steps built from something known only after apply arrive at
+// ValidateConfig as one unknown list, which has to wait for apply rather
+// than fail as a provider error.
+func TestAccPolicyStepsUnknownAtPlan(t *testing.T) {
+	f := newFakeMast(t)
+	p := providerBlock(f, fullToken)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config: p + `
+resource "terraform_data" "steps" {
+  input = [{ target = "everyone", priority = "page", after_secs = 0 }]
+}
+
+resource "tissue_mast_policy" "p" {
+  name  = "p"
+  steps = terraform_data.steps.output
+}
+`,
+			Check: resource.TestCheckResourceAttr("tissue_mast_policy.p", "steps.0.target", "everyone"),
+		}},
+	})
 }
 
 func TestAccPeople(t *testing.T) {
