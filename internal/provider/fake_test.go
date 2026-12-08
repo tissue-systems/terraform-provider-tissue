@@ -771,6 +771,18 @@ func (f *fakeMast) applyPolicy(po *fakePolicy, body map[string]json.RawMessage, 
 			if !slices.Contains([]string{"page", "loud", "quiet"}, s.Priority) {
 				return bad("Step %d: priority is page, loud or quiet.", n)
 			}
+			// Like the server: "all" is stored as nothing, and only a step
+			// that reaches several people can take turns.
+			switch s.Mode {
+			case "", "all":
+				s.Mode = ""
+			case "round_robin":
+				if s.Target.Type != "everyone" && s.Target.Type != "channel" {
+					return bad("Step %d: round_robin takes turns between everyone a step reaches, so it needs an everyone or channel target.", n)
+				}
+			default:
+				return bad("Step %d: mode is all or round_robin.", n)
+			}
 		}
 		po.Steps = list
 	} else if create {
@@ -1154,4 +1166,17 @@ func (f *fakeMast) app(name string, change func(*fakeChannel)) {
 		f.t.Fatalf("no channel %q in the fake", name)
 	}
 	change(ch)
+}
+
+// appPolicy changes a policy the way the dashboard would, without the provider.
+func (f *fakeMast) appPolicy(name string, change func(*fakePolicy)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, po := range f.policies {
+		if po.Name == name {
+			change(po)
+			return
+		}
+	}
+	f.t.Fatalf("no policy %q in the fake", name)
 }

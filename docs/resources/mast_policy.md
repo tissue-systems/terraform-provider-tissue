@@ -54,7 +54,9 @@ Required:
 Optional:
 
 - `after_secs` (Number) Seconds after the step before, up to a week. Ignored on the first step.
+- `call` (Boolean) Also phone each person the step reaches who has a confirmed number. Left out, the step keeps what it has, so a call turned on in the app stays on.
 - `channel_id` (String) The alert source a `channel` step sends to, `mc_...`.
+- `mode` (String) `all` rings everyone the step reaches; `round_robin` rings one of them per page, taking turns, and needs an `everyone` or `channel` target. Left out, the step keeps what it has.
 - `rotation_id` (String) The rotation an `oncall` or `next` step reads. Without one the step pages everyone.
 - `user_id` (String) The person a `user` step pages.
 

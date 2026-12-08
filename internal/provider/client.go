@@ -362,6 +362,12 @@ type apiStep struct {
 	AfterSecs int64     `json:"after_secs"`
 	Target    apiTarget `json:"target"`
 	Priority  string    `json:"priority"`
+	// The server replaces a policy's stored steps with the ones sent, and
+	// reads a missing call as false and a missing mode as everyone at once.
+	// A body that drops either turns off a phone call or a round robin set
+	// in the app, so every step carries both.
+	Call bool   `json:"call,omitempty"`
+	Mode string `json:"mode,omitempty"`
 }
 
 type apiPolicy struct {

@@ -9,12 +9,19 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
 const policyAfterMax = 7 * 86400
@@ -28,7 +35,7 @@ func newPolicyResource() resource.Resource { return &policyResource{} }
 type policyModel struct {
 	ID              types.String `tfsdk:"id"`
 	Name            types.String `tfsdk:"name"`
-	Steps           []stepModel  `tfsdk:"steps"`
+	Steps           types.List   `tfsdk:"steps"`
 	RepeatEverySecs types.Int64  `tfsdk:"repeat_every_secs"`
 	RepeatCount     types.Int64  `tfsdk:"repeat_count"`
 	CreatedAt       types.String `tfsdk:"created_at"`
@@ -41,6 +48,27 @@ type stepModel struct {
 	UserID     types.String `tfsdk:"user_id"`
 	ChannelID  types.String `tfsdk:"channel_id"`
 	Priority   types.String `tfsdk:"priority"`
+	Call       types.Bool   `tfsdk:"call"`
+	Mode       types.String `tfsdk:"mode"`
+}
+
+var stepAttrTypes = map[string]attr.Type{
+	"after_secs":  types.Int64Type,
+	"target":      types.StringType,
+	"rotation_id": types.StringType,
+	"user_id":     types.StringType,
+	"channel_id":  types.StringType,
+	"priority":    types.StringType,
+	"call":        types.BoolType,
+	"mode":        types.StringType,
+}
+
+// steps reads the list into its elements. Only called where the list is
+// known: on apply, and after the unknown check in ValidateConfig.
+func (m *policyModel) steps(ctx context.Context) ([]stepModel, diag.Diagnostics) {
+	var out []stepModel
+	diags := m.Steps.ElementsAs(ctx, &out, false)
+	return out, diags
 }
 
 func (r *policyResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -101,6 +129,22 @@ func (r *policyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 							Required:            true,
 							Validators:          []validator.String{stringvalidator.OneOf("page", "loud", "quiet")},
 						},
+						"call": schema.BoolAttribute{
+							MarkdownDescription: "Also phone each person the step reaches who has a confirmed number. " +
+								"Left out, the step keeps what it has, so a call turned on in the app stays on.",
+							Optional:      true,
+							Computed:      true,
+							PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+						},
+						"mode": schema.StringAttribute{
+							MarkdownDescription: "`all` rings everyone the step reaches; `round_robin` rings one of them per " +
+								"page, taking turns, and needs an `everyone` or `channel` target. Left out, the step keeps " +
+								"what it has.",
+							Optional:      true,
+							Computed:      true,
+							Validators:    []validator.String{stringvalidator.OneOf("all", "round_robin")},
+							PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+						},
 					},
 				},
 			},
@@ -139,7 +183,26 @@ func (r *policyResource) ValidateConfig(ctx context.Context, req resource.Valida
 		resp.Diagnostics.AddAttributeError(path.Root("repeat_count"), "repeat_count needs repeat_every_secs",
 			"Set repeat_every_secs too, or remove repeat_count.")
 	}
-	for i, s := range cfg.Steps {
+	// The whole list is unknown during terraform validate when it comes from
+	// a variable, and at plan when it depends on something known only after
+	// apply. Its steps are checked once it is known.
+	if cfg.Steps.IsNull() || cfg.Steps.IsUnknown() {
+		return
+	}
+	var elems []types.Object
+	resp.Diagnostics.Append(cfg.Steps.ElementsAs(ctx, &elems, false)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	for i, elem := range elems {
+		if elem.IsNull() || elem.IsUnknown() {
+			continue
+		}
+		var s stepModel
+		resp.Diagnostics.Append(elem.As(ctx, &s, basetypes.ObjectAsOptions{})...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
 		if s.Target.IsUnknown() {
 			continue
 		}
@@ -164,6 +227,10 @@ func (r *policyResource) ValidateConfig(ctx context.Context, req resource.Valida
 				resp.Diagnostics.AddAttributeError(at.AtName(name), "Not used by this target",
 					fmt.Sprintf("A %s step has no %s.", s.Target.ValueString(), name))
 			}
+		}
+		if t := s.Target.ValueString(); s.Mode.ValueString() == "round_robin" && t != "everyone" && t != "channel" {
+			resp.Diagnostics.AddAttributeError(at.AtName("mode"), "round_robin needs an everyone or channel step",
+				fmt.Sprintf("A %s step reaches one person already, so there is nobody to take turns with.", t))
 		}
 	}
 }
@@ -198,10 +265,22 @@ func (r *policyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("repeat_count"), count)...)
 }
 
-func (m *policyModel) body() map[string]any {
-	steps := make([]apiStep, len(m.Steps))
-	for i, s := range m.Steps {
-		step := apiStep{AfterSecs: s.AfterSecs.ValueInt64(), Priority: s.Priority.ValueString()}
+func (m *policyModel) body(ctx context.Context) (map[string]any, diag.Diagnostics) {
+	planned, diags := m.steps(ctx)
+	if diags.HasError() {
+		return nil, diags
+	}
+	steps := make([]apiStep, len(planned))
+	for i, s := range planned {
+		// An unknown call or mode is a step the state has no value for (a new
+		// policy, or a step past the end of the stored list): sent as the
+		// server's defaults, which is what leaving them out would give.
+		step := apiStep{
+			AfterSecs: s.AfterSecs.ValueInt64(),
+			Priority:  s.Priority.ValueString(),
+			Call:      s.Call.ValueBool(),
+			Mode:      s.Mode.ValueString(),
+		}
 		step.Target.Type = s.Target.ValueString()
 		for _, v := range []types.String{s.RotationID, s.UserID, s.ChannelID} {
 			if given(v) {
@@ -220,10 +299,10 @@ func (m *policyModel) body() map[string]any {
 	if !m.RepeatCount.IsNull() && !m.RepeatCount.IsUnknown() {
 		body["repeat_count"] = m.RepeatCount.ValueInt64()
 	}
-	return body
+	return body, nil
 }
 
-func policyFromAPI(po *apiPolicy) *policyModel {
+func policyFromAPI(ctx context.Context, po *apiPolicy) (*policyModel, diag.Diagnostics) {
 	m := &policyModel{
 		ID:              types.StringValue(po.ID),
 		Name:            types.StringValue(po.Name),
@@ -231,7 +310,14 @@ func policyFromAPI(po *apiPolicy) *policyModel {
 		RepeatCount:     types.Int64PointerValue(po.RepeatCount),
 		CreatedAt:       types.StringValue(po.CreatedAt),
 	}
+	steps := make([]stepModel, 0, len(po.Steps))
 	for _, s := range po.Steps {
+		// The server stores "all" as nothing and leaves both fields out of a
+		// step that never set them.
+		mode := s.Mode
+		if mode == "" {
+			mode = "all"
+		}
 		step := stepModel{
 			AfterSecs:  types.Int64Value(s.AfterSecs),
 			Target:     types.StringValue(s.Target.Type),
@@ -239,6 +325,8 @@ func policyFromAPI(po *apiPolicy) *policyModel {
 			RotationID: types.StringNull(),
 			UserID:     types.StringNull(),
 			ChannelID:  types.StringNull(),
+			Call:       types.BoolValue(s.Call),
+			Mode:       types.StringValue(mode),
 		}
 		if s.Target.ID != nil && *s.Target.ID != "" {
 			id := types.StringValue(*s.Target.ID)
@@ -251,9 +339,11 @@ func policyFromAPI(po *apiPolicy) *policyModel {
 				step.ChannelID = id
 			}
 		}
-		m.Steps = append(m.Steps, step)
+		steps = append(steps, step)
 	}
-	return m
+	list, diags := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: stepAttrTypes}, steps)
+	m.Steps = list
+	return m, diags
 }
 
 func (r *policyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -262,7 +352,11 @@ func (r *policyResource) Create(ctx context.Context, req resource.CreateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	body := plan.body()
+	body, diags := plan.body(ctx)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	if body["repeat_every_secs"] == nil {
 		delete(body, "repeat_every_secs")
 	}
@@ -271,7 +365,7 @@ func (r *policyResource) Create(ctx context.Context, req resource.CreateRequest,
 		resp.Diagnostics.AddError("Creating the policy failed", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, policyFromAPI(po))...)
+	r.setState(ctx, po, &resp.State, &resp.Diagnostics)
 }
 
 func (r *policyResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -289,7 +383,7 @@ func (r *policyResource) Read(ctx context.Context, req resource.ReadRequest, res
 		resp.Diagnostics.AddError("Reading the policy failed", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, policyFromAPI(po))...)
+	r.setState(ctx, po, &resp.State, &resp.Diagnostics)
 }
 
 func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -300,12 +394,26 @@ func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	po, err := r.client.UpdatePolicy(ctx, id.ValueString(), plan.body())
+	body, diags := plan.body(ctx)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	po, err := r.client.UpdatePolicy(ctx, id.ValueString(), body)
 	if err != nil {
 		resp.Diagnostics.AddError("Updating the policy failed", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, policyFromAPI(po))...)
+	r.setState(ctx, po, &resp.State, &resp.Diagnostics)
+}
+
+func (r *policyResource) setState(ctx context.Context, po *apiPolicy, state *tfsdk.State, d *diag.Diagnostics) {
+	m, diags := policyFromAPI(ctx, po)
+	d.Append(diags...)
+	if d.HasError() {
+		return
+	}
+	d.Append(state.Set(ctx, m)...)
 }
 
 func (r *policyResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
