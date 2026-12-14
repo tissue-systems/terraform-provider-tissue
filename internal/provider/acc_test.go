@@ -781,6 +781,123 @@ resource "tissue_mast_override" "o" {
 	})
 }
 
+func TestAccRotationWeekday(t *testing.T) {
+	f := newFakeMast(t)
+	p := providerBlock(f, fullToken)
+	rotation := func(day string) string {
+		return p + fmt.Sprintf(`
+resource "tissue_mast_rotation" "r" {
+  name    = "r"
+  handoff = "weekly"
+  %s
+}`, day)
+	}
+	serverDay := func(want int64) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			for _, sc := range f.schedules {
+				if sc.HandoffDay != want {
+					return fmt.Errorf("the server has handoff_day %d, want %d", sc.HandoffDay, want)
+				}
+			}
+			return nil
+		}
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{
+				Config: rotation(`handoff_weekday = "friday"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					serverDay(4),
+					resource.TestCheckResourceAttr("tissue_mast_rotation.r", "handoff_day", "4"),
+					resource.TestCheckResourceAttr("tissue_mast_rotation.r", "handoff_weekday", "friday"),
+				),
+			},
+			{
+				Config:           rotation(`handoff_weekday = "friday"`),
+				ConfigPlanChecks: noChange("tissue_mast_rotation.r"),
+			},
+			{
+				// The same day by number plans nothing.
+				Config:           rotation(`handoff_day = 4`),
+				ConfigPlanChecks: noChange("tissue_mast_rotation.r"),
+			},
+			{
+				// Switching from one attribute to the other and changing the
+				// day moves both in the plan, with no inconsistent result.
+				Config: rotation(`handoff_day = 6`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					serverDay(6),
+					resource.TestCheckResourceAttr("tissue_mast_rotation.r", "handoff_weekday", "sunday"),
+				),
+			},
+			{
+				Config: rotation(`handoff_weekday = "tuesday"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					serverDay(1),
+					resource.TestCheckResourceAttr("tissue_mast_rotation.r", "handoff_day", "1"),
+				),
+			},
+			{
+				// A day changed in the app reads back as its name, and a
+				// config naming that day plans nothing.
+				PreConfig: func() {
+					f.mu.Lock()
+					for _, sc := range f.schedules {
+						sc.HandoffDay = 6
+					}
+					f.mu.Unlock()
+				},
+				Config:           rotation(`handoff_weekday = "sunday"`),
+				ConfigPlanChecks: noChange("tissue_mast_rotation.r"),
+				Check:            resource.TestCheckResourceAttr("tissue_mast_rotation.r", "handoff_day", "6"),
+			},
+			{
+				Config:           rotation(`handoff_day = 6`),
+				ConfigPlanChecks: noChange("tissue_mast_rotation.r"),
+			},
+			{
+				// Left out of the config, the day stays what the server has.
+				Config:           rotation(``),
+				ConfigPlanChecks: noChange("tissue_mast_rotation.r"),
+			},
+			{
+				ResourceName:      "tissue_mast_rotation.r",
+				ImportState:       true,
+				ImportStateId:     "r",
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func TestAccRotationWeekdayRules(t *testing.T) {
+	f := newFakeMast(t)
+	p := providerBlock(f, fullToken)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{
+				Config: p + `
+resource "tissue_mast_rotation" "r" {
+  name            = "r"
+  handoff_day     = 4
+  handoff_weekday = "friday"
+}`,
+				ExpectError: regexp.MustCompile(`Set handoff_weekday or handoff_day, not both`),
+			},
+			{
+				Config: p + `
+resource "tissue_mast_rotation" "r" {
+  name            = "r"
+  handoff_weekday = "Friday"
+}`,
+				ExpectError: regexp.MustCompile(`handoff_weekday`),
+			},
+		},
+	})
+}
+
 func TestAccPolicy(t *testing.T) {
 	f := newFakeMast(t)
 	p := providerBlock(f, fullToken)

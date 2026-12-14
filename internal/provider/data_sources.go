@@ -132,16 +132,17 @@ type rotationDataSource struct{ clientHolder }
 func newRotationDataSource() datasource.DataSource { return &rotationDataSource{} }
 
 type rotationDataModel struct {
-	ID           types.String `tfsdk:"id"`
-	Name         types.String `tfsdk:"name"`
-	Handoff      types.String `tfsdk:"handoff"`
-	HandoffDay   types.Int64  `tfsdk:"handoff_day"`
-	HandoffTime  types.String `tfsdk:"handoff_time"`
-	LengthHours  types.Int64  `tfsdk:"length_hours"`
-	TZ           types.String `tfsdk:"tz"`
-	Order        types.List   `tfsdk:"order"`
-	OnCallUserID types.String `tfsdk:"on_call_user_id"`
-	OnCallUntil  types.String `tfsdk:"on_call_until"`
+	ID             types.String `tfsdk:"id"`
+	Name           types.String `tfsdk:"name"`
+	Handoff        types.String `tfsdk:"handoff"`
+	HandoffDay     types.Int64  `tfsdk:"handoff_day"`
+	HandoffWeekday types.String `tfsdk:"handoff_weekday"`
+	HandoffTime    types.String `tfsdk:"handoff_time"`
+	LengthHours    types.Int64  `tfsdk:"length_hours"`
+	TZ             types.String `tfsdk:"tz"`
+	Order          types.List   `tfsdk:"order"`
+	OnCallUserID   types.String `tfsdk:"on_call_user_id"`
+	OnCallUntil    types.String `tfsdk:"on_call_until"`
 }
 
 func (d *rotationDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -157,6 +158,7 @@ func (d *rotationDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 			"name":            schema.StringAttribute{Optional: true, Computed: true, MarkdownDescription: "The rotation name. It has to be unique to look it up this way."},
 			"handoff":         schema.StringAttribute{Computed: true},
 			"handoff_day":     schema.Int64Attribute{Computed: true},
+			"handoff_weekday": schema.StringAttribute{Computed: true},
 			"handoff_time":    schema.StringAttribute{Computed: true},
 			"length_hours":    schema.Int64Attribute{Computed: true},
 			"tz":              schema.StringAttribute{Computed: true},
@@ -192,7 +194,7 @@ func (d *rotationDataSource) Read(ctx context.Context, req datasource.ReadReques
 	}
 	r := rotationFromAPI(sc)
 	out := rotationDataModel{
-		ID: r.ID, Name: r.Name, Handoff: r.Handoff, HandoffDay: r.HandoffDay, HandoffTime: r.HandoffTime,
+		ID: r.ID, Name: r.Name, Handoff: r.Handoff, HandoffDay: r.HandoffDay, HandoffWeekday: r.HandoffWeekday, HandoffTime: r.HandoffTime,
 		LengthHours: r.LengthHours, TZ: r.TZ, Order: r.Order,
 		OnCallUserID: types.StringNull(), OnCallUntil: types.StringNull(),
 	}

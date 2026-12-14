@@ -261,3 +261,21 @@ func TestProbeHeaderProblem(t *testing.T) {
 		}
 	}
 }
+
+func TestWeekdayNames(t *testing.T) {
+	want := map[string]int64{"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
+	for name, n := range want {
+		if got := weekdayNumber(name); got != n {
+			t.Errorf("weekdayNumber(%q) = %d, want %d", name, got, n)
+		}
+		if got := weekdayName(n); got != name {
+			t.Errorf("weekdayName(%d) = %q, want %q", n, got, name)
+		}
+	}
+	if got := weekdayNumber("Friday"); got != -1 {
+		t.Errorf("weekdayNumber(Friday) = %d, want -1", got)
+	}
+	if got := weekdayName(7); got != "" {
+		t.Errorf("weekdayName(7) = %q, want empty", got)
+	}
+}

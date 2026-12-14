@@ -22,12 +22,12 @@ data "tissue_mast_person" "ben" {
 }
 
 resource "tissue_mast_rotation" "primary" {
-  name         = "primary"
-  handoff      = "weekly"
-  handoff_day  = 0
-  handoff_time = "09:00"
-  tz           = "Europe/Berlin"
-  order        = [data.tissue_mast_person.ana.user_id, data.tissue_mast_person.ben.user_id]
+  name            = "primary"
+  handoff         = "weekly"
+  handoff_weekday = "friday"
+  handoff_time    = "09:00"
+  tz              = "Europe/Berlin"
+  order           = [data.tissue_mast_person.ana.user_id, data.tissue_mast_person.ben.user_id]
 }
 ```
 
@@ -41,8 +41,9 @@ resource "tissue_mast_rotation" "primary" {
 ### Optional
 
 - `handoff` (String) How often the rotation hands off: `daily`, `weekly` (the default), `biweekly`, or `custom` with `length_hours`.
-- `handoff_day` (Number) Day of a weekly or biweekly handoff, 0 for Monday to 6 for Sunday. Default 0.
+- `handoff_day` (Number) Day of a weekly or biweekly handoff, 0 for Monday to 6 for Sunday. Default 0. `handoff_weekday` takes the same day by name.
 - `handoff_time` (String) Time of the handoff, `HH:MM` on a 24-hour clock. Default `09:00`.
+- `handoff_weekday` (String) Day of a weekly or biweekly handoff, `monday` to `sunday`. Use this or `handoff_day`, not both.
 - `length_hours` (Number) Shift length for a `custom` handoff, 1 to 720. It is 0 for the other handoffs.
 - `order` (List of String) User ids, in turn order. The first is on call from the day the rotation is made. Each must be a member of the account; `tissue_mast_person` looks them up by email.
 - `tz` (String) IANA time zone the handoffs and overrides are read in. Default `UTC`.

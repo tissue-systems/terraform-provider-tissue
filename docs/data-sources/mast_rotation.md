@@ -36,6 +36,7 @@ output "on_call" {
 - `handoff` (String)
 - `handoff_day` (Number)
 - `handoff_time` (String)
+- `handoff_weekday` (String)
 - `length_hours` (Number)
 - `on_call_until` (String) When that shift ends.
 - `on_call_user_id` (String) Who is on call as of the read.
