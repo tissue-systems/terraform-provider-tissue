@@ -7,10 +7,10 @@ data "tissue_mast_person" "ben" {
 }
 
 resource "tissue_mast_rotation" "primary" {
-  name         = "primary"
-  handoff      = "weekly"
-  handoff_day  = 0
-  handoff_time = "09:00"
-  tz           = "Europe/Berlin"
-  order        = [data.tissue_mast_person.ana.user_id, data.tissue_mast_person.ben.user_id]
+  name            = "primary"
+  handoff         = "weekly"
+  handoff_weekday = "friday"
+  handoff_time    = "09:00"
+  tz              = "Europe/Berlin"
+  order           = [data.tissue_mast_person.ana.user_id, data.tissue_mast_person.ben.user_id]
 }

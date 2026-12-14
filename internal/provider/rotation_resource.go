@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
@@ -26,18 +27,36 @@ type rotationResource struct {
 func newRotationResource() resource.Resource { return &rotationResource{} }
 
 type rotationModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	Handoff     types.String `tfsdk:"handoff"`
-	HandoffDay  types.Int64  `tfsdk:"handoff_day"`
-	HandoffTime types.String `tfsdk:"handoff_time"`
-	LengthHours types.Int64  `tfsdk:"length_hours"`
-	TZ          types.String `tfsdk:"tz"`
-	Order       types.List   `tfsdk:"order"`
-	CreatedAt   types.String `tfsdk:"created_at"`
+	ID         types.String `tfsdk:"id"`
+	Name       types.String `tfsdk:"name"`
+	Handoff    types.String `tfsdk:"handoff"`
+	HandoffDay types.Int64  `tfsdk:"handoff_day"`
+	// HandoffWeekday is handoff_day by name. Both are read back from the
+	// server, so state is the same whichever one a config uses.
+	HandoffWeekday types.String `tfsdk:"handoff_weekday"`
+	HandoffTime    types.String `tfsdk:"handoff_time"`
+	LengthHours    types.Int64  `tfsdk:"length_hours"`
+	TZ             types.String `tfsdk:"tz"`
+	Order          types.List   `tfsdk:"order"`
+	CreatedAt      types.String `tfsdk:"created_at"`
 }
 
 var hhmm = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+// weekdays is indexed by the API's handoff_day: 0 is Monday.
+var weekdays = []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+
+// weekdayNumber gives the handoff_day for a day name, or -1.
+func weekdayNumber(name string) int64 { return int64(slices.Index(weekdays, name)) }
+
+// weekdayName gives the day name for a handoff_day, or "" when the server
+// sends a number outside 0 to 6.
+func weekdayName(day int64) string {
+	if day < 0 || day >= int64(len(weekdays)) {
+		return ""
+	}
+	return weekdays[day]
+}
 
 func (r *rotationResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_mast_rotation"
@@ -56,8 +75,12 @@ func (r *rotationResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			},
 			"handoff": optionalString("How often the rotation hands off: `daily`, `weekly` (the default), `biweekly`, "+
 				"or `custom` with `length_hours`.", stringvalidator.OneOf("daily", "weekly", "biweekly", "custom")),
-			"handoff_day": optionalInt("Day of a weekly or biweekly handoff, 0 for Monday to 6 for Sunday. Default 0.",
+			"handoff_day": optionalInt("Day of a weekly or biweekly handoff, 0 for Monday to 6 for Sunday. Default 0. "+
+				"`handoff_weekday` takes the same day by name.",
 				int64validator.Between(0, 6)),
+			"handoff_weekday": optionalString("Day of a weekly or biweekly handoff, `monday` to `sunday`. "+
+				"Use this or `handoff_day`, not both.",
+				stringvalidator.OneOf(weekdays...)),
 			"handoff_time": optionalString("Time of the handoff, `HH:MM` on a 24-hour clock. Default `09:00`.",
 				stringvalidator.RegexMatches(hhmm, "must be HH:MM, 24-hour")),
 			"length_hours": optionalInt("Shift length for a `custom` handoff, 1 to 720. It is 0 for the other handoffs.",
@@ -87,7 +110,14 @@ func (r *rotationResource) Configure(_ context.Context, req resource.ConfigureRe
 func (r *rotationResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var cfg rotationModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
-	if resp.Diagnostics.HasError() || cfg.Handoff.IsUnknown() || cfg.LengthHours.IsUnknown() {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !cfg.HandoffDay.IsNull() && !cfg.HandoffWeekday.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("handoff_weekday"), "Two handoff days",
+			"Set handoff_weekday or handoff_day, not both.")
+	}
+	if cfg.Handoff.IsUnknown() || cfg.LengthHours.IsUnknown() {
 		return
 	}
 	custom := cfg.Handoff.ValueString() == "custom"
@@ -101,10 +131,38 @@ func (r *rotationResource) ValidateConfig(ctx context.Context, req resource.Vali
 	}
 }
 
-// ModifyPlan follows the server when a rotation leaves custom: it drops the
-// shift length to 0 on its own.
+// ModifyPlan keeps handoff_day and handoff_weekday in step, so the one the
+// config leaves out is planned as the day the other names rather than kept
+// from state. It also follows the server when a rotation leaves custom: it
+// drops the shift length to 0 on its own.
 func (r *rotationResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var day types.Int64
+	var weekday types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("handoff_day"), &day)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("handoff_weekday"), &weekday)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	switch {
+	case !day.IsNull() && !weekday.IsNull():
+		// ValidateConfig refuses this.
+	case weekday.IsUnknown():
+		resp.Plan.SetAttribute(ctx, path.Root("handoff_day"), types.Int64Unknown())
+	case !weekday.IsNull():
+		if n := weekdayNumber(weekday.ValueString()); n >= 0 {
+			resp.Plan.SetAttribute(ctx, path.Root("handoff_day"), types.Int64Value(n))
+		}
+	case day.IsUnknown():
+		resp.Plan.SetAttribute(ctx, path.Root("handoff_weekday"), types.StringUnknown())
+	case !day.IsNull():
+		if name := weekdayName(day.ValueInt64()); name != "" {
+			resp.Plan.SetAttribute(ctx, path.Root("handoff_weekday"), types.StringValue(name))
+		}
+	}
+	if req.State.Raw.IsNull() {
 		return
 	}
 	var handoff types.String
@@ -140,7 +198,15 @@ func (r *rotationResource) body(ctx context.Context, plan, prior *rotationModel)
 	}
 	str("name", plan.Name, old.Name)
 	str("handoff", plan.Handoff, old.Handoff)
-	num("handoff_day", plan.HandoffDay, old.HandoffDay)
+	// ModifyPlan has already set handoff_day from a weekday in the config;
+	// this covers a plan that reaches here without it.
+	day := plan.HandoffDay
+	if (day.IsNull() || day.IsUnknown()) && !plan.HandoffWeekday.IsNull() && !plan.HandoffWeekday.IsUnknown() {
+		if n := weekdayNumber(plan.HandoffWeekday.ValueString()); n >= 0 {
+			day = types.Int64Value(n)
+		}
+	}
+	num("handoff_day", day, old.HandoffDay)
 	str("handoff_time", plan.HandoffTime, old.HandoffTime)
 	str("tz", plan.TZ, old.TZ)
 	// Leaving custom zeroes the length server-side; sending the old
@@ -165,15 +231,16 @@ func rotationFromAPI(sc *apiSchedule) *rotationModel {
 	}
 	list, _ := types.ListValueFrom(context.Background(), types.StringType, order)
 	return &rotationModel{
-		ID:          types.StringValue(sc.ID),
-		Name:        types.StringValue(sc.Name),
-		Handoff:     types.StringValue(sc.Handoff),
-		HandoffDay:  types.Int64Value(sc.HandoffDay),
-		HandoffTime: types.StringValue(sc.HandoffTime),
-		LengthHours: types.Int64Value(sc.LengthHours),
-		TZ:          types.StringValue(sc.TZ),
-		Order:       list,
-		CreatedAt:   types.StringValue(sc.CreatedAt),
+		ID:             types.StringValue(sc.ID),
+		Name:           types.StringValue(sc.Name),
+		Handoff:        types.StringValue(sc.Handoff),
+		HandoffDay:     types.Int64Value(sc.HandoffDay),
+		HandoffWeekday: types.StringValue(weekdayName(sc.HandoffDay)),
+		HandoffTime:    types.StringValue(sc.HandoffTime),
+		LengthHours:    types.Int64Value(sc.LengthHours),
+		TZ:             types.StringValue(sc.TZ),
+		Order:          list,
+		CreatedAt:      types.StringValue(sc.CreatedAt),
 	}
 }
 
