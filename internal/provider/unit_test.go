@@ -6,6 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 func TestChannelNameProblem(t *testing.T) {
@@ -50,6 +54,36 @@ func TestOverrideBounds(t *testing.T) {
 		if _, ok := overrideStart(s); ok {
 			t.Errorf("%q accepted", s)
 		}
+	}
+}
+
+func TestOverrideYears(t *testing.T) {
+	for _, s := range []string{"2000-01-01", "2000-01-01T00:00", "2100-12-31", "2100-12-31T23:59"} {
+		if _, ok := overrideStart(s); !ok {
+			t.Errorf("start %q refused", s)
+		}
+		if _, ok := overrideEnd(s); !ok {
+			t.Errorf("end %q refused", s)
+		}
+	}
+	for _, s := range []string{"1999-12-31", "1999-12-31T23:59", "2101-01-01", "2101-01-01T00:00", "0001-01-01", "9999-12-31"} {
+		if _, ok := overrideStart(s); ok {
+			t.Errorf("start %q accepted", s)
+		}
+		if _, ok := overrideEnd(s); ok {
+			t.Errorf("end %q accepted", s)
+		}
+	}
+	end, _ := overrideEnd("2100-12-31")
+	if got := end.Format("2006-01-02T15:04"); got != "2101-01-01T00:00" {
+		t.Errorf("a date-only end stops at %s, want the start of the next day", got)
+	}
+
+	var resp validator.StringResponse
+	overrideBoundValidator{}.ValidateString(context.Background(),
+		validator.StringRequest{Path: path.Root("start"), ConfigValue: types.StringValue("2101-01-01")}, &resp)
+	if !resp.Diagnostics.HasError() || resp.Diagnostics[0].Summary() != "Year out of range" {
+		t.Errorf("2101-01-01 passed the validator: %v", resp.Diagnostics)
 	}
 }
 
