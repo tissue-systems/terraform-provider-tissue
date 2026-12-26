@@ -109,7 +109,7 @@ func (trimmedValidator) ValidateString(_ context.Context, req validator.StringRe
 
 // Override bounds are local to the rotation's time zone: a date, which as a
 // start means 00:00 and as an end means the end of that day, or a time.
-func overrideStart(s string) (time.Time, bool) {
+func parseOverrideBound(s string) (time.Time, bool) {
 	if t, err := time.Parse("2006-01-02", s); err == nil {
 		return t, true
 	}
@@ -121,11 +121,29 @@ func overrideStart(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// The server takes overrides in these years only.
+const (
+	overrideYearMin = 2000
+	overrideYearMax = 2100
+)
+
+func overrideYearOK(t time.Time) bool {
+	return t.Year() >= overrideYearMin && t.Year() <= overrideYearMax
+}
+
+func overrideStart(s string) (time.Time, bool) {
+	t, ok := parseOverrideBound(s)
+	return t, ok && overrideYearOK(t)
+}
+
+// The year is checked on the date as written, so 2100-12-31 is a valid end
+// even though the day it covers runs to the first instant of 2101.
 func overrideEnd(s string) (time.Time, bool) {
-	if t, err := time.Parse("2006-01-02", s); err == nil {
-		return t.AddDate(0, 0, 1), true
+	t, ok := overrideStart(s)
+	if ok && len(s) == 10 {
+		t = t.AddDate(0, 0, 1)
 	}
-	return overrideStart(s)
+	return t, ok
 }
 
 type overrideBoundValidator struct{}
@@ -142,9 +160,16 @@ func (overrideBoundValidator) ValidateString(_ context.Context, req validator.St
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	if _, ok := overrideStart(req.ConfigValue.ValueString()); !ok {
+	t, ok := parseOverrideBound(req.ConfigValue.ValueString())
+	if !ok {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid date or time",
 			fmt.Sprintf("%q is neither YYYY-MM-DD nor YYYY-MM-DDTHH:MM.", req.ConfigValue.ValueString()))
+		return
+	}
+	if !overrideYearOK(t) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Year out of range",
+			fmt.Sprintf("%q is outside %d to %d, the years the server accepts for an override.",
+				req.ConfigValue.ValueString(), overrideYearMin, overrideYearMax))
 	}
 }
 
